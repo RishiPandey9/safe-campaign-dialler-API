@@ -22,6 +22,9 @@ export function normalizePhone(raw: string | null | undefined): PhoneResult {
   if (!/^\+?\d+$/.test(cleaned)) {
     return { ok: false, reason: 'invalid_number' };
   }
+  if (!cleaned.startsWith('+') && cleaned.length === 10 && /^[1-5]/.test(cleaned)) {
+    return { ok: false, reason: 'invalid_number' };
+  }
 
   let candidate: string | null = null;
   if (cleaned.startsWith('+')) {

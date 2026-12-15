@@ -45,8 +45,8 @@ describeDatabase('database-backed campaign flows', () => {
   beforeEach(async () => {
     createdWorkspaceIds = [];
     callTime = nextCallableTime();
-    workspaceId = await addWorkspace();
-    campaignId = await createCampaign(getTestPool(), workspaceId);
+    workspaceId = await addWorkspace({ balance: 60 });
+    campaignId = await createCampaign(getTestPool(), workspaceId, 'running');
   });
 
   afterEach(async () => {
@@ -144,9 +144,10 @@ describeDatabase('database-backed campaign flows', () => {
 
   it('dnc-04 counts duplicate DNC numbers once during upload', async () => {
     await addDncNumbers(workspaceId, ['9876543210']);
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
     const summary = await uploadLeads(
       workspaceId,
-      campaignId,
+      draftCampaign,
       'phone\n9876543210\n+91-98765-43210',
     );
     expect(summary.dncBlocked).toBe(1);
@@ -166,22 +167,62 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('phone-08 normalizes then deduplicates equivalent CSV numbers', async () => {
-    const summary = await uploadLeads(workspaceId, campaignId, 'phone\n9876543210\n+91-98765-43210');
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
+    const summary = await uploadLeads(workspaceId, draftCampaign, 'phone\n9876543210\n+91-98765-43210');
     expect(summary.accepted).toBe(1);
     expect(summary.duplicatesRemoved).toBe(1);
   });
 
   it('upload-06 removes duplicate rows and reports the count', async () => {
-    const summary = await uploadLeads(workspaceId, campaignId, 'phone,name\n9876543210,Ada\n9876543210,Bob');
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
+    const summary = await uploadLeads(
+      workspaceId,
+      draftCampaign,
+      'phone,name\n9876543210,Ada\n9876543210,Bob',
+    );
     expect(summary.accepted).toBe(1);
     expect(summary.duplicatesRemoved).toBe(1);
   });
 
   it('upload-07 ignores a number already uploaded to the campaign', async () => {
-    const first = await uploadLeads(workspaceId, campaignId, 'phone\n9876543210');
-    const second = await uploadLeads(workspaceId, campaignId, 'phone\n9876543210');
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
+    const first = await uploadLeads(workspaceId, draftCampaign, 'phone\n9876543210');
+    const second = await uploadLeads(workspaceId, draftCampaign, 'phone\n9876543210');
     expect(first.accepted).toBe(1);
     expect(second.accepted).toBe(0);
+    expect(second.alreadyInCampaign).toBe(1);
+  });
+
+  it('upload-11 accounts for existing campaign numbers in the upload summary', async () => {
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
+    await uploadLeads(workspaceId, draftCampaign, 'phone\n9876543210');
+    const summary = await uploadLeads(
+      workspaceId,
+      draftCampaign,
+      'phone\n9876543210\n+91-98765-43210\n9876543211',
+    );
+    expect(summary).toMatchObject({
+      accepted: 1,
+      duplicatesRemoved: 1,
+      alreadyInCampaign: 1,
+      dncBlocked: 0,
+      rejected: [],
+    });
+    expect(
+      summary.accepted +
+        summary.duplicatesRemoved +
+        summary.alreadyInCampaign +
+        summary.dncBlocked +
+        summary.rejected.length,
+    ).toBe(3);
+  });
+
+  it('upload-12 rejects uploading to a completed campaign', async () => {
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'completed');
+    await expect(uploadLeads(workspaceId, draftCampaign, 'phone\n9876543210')).rejects.toMatchObject({
+      code: 'campaign_completed',
+      status: 409,
+    });
   });
 
   it('upload-09 rejects uploads to a running campaign', async () => {
@@ -338,6 +379,7 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('cap-05 releases the slot when a dialler fails', async () => {
+    await getTestPool().query('update workspaces set balance_minutes = 100 where id = $1', [workspaceId]);
     const { callId, leadId } = await claimLead();
     await getTestPool().query('select release_failed_dial($1)', [callId]);
     const result = await getTestPool().query<{ active_calls: number; balance_minutes: number; status: string }>(
@@ -407,6 +449,7 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('retry-03 makes invalid-number outcomes terminal and refunds all reserved minutes', async () => {
+    await getTestPool().query('update workspaces set balance_minutes = 100 where id = $1', [workspaceId]);
     const { callId, leadId } = await claimLead();
     await handleDiallerCallback({ callId, outcome: 'invalid_number', seconds: 0 }, callTime);
     const result = await getTestPool().query<{ status: string; balance_minutes: number }>(
@@ -458,7 +501,10 @@ describeDatabase('database-backed campaign flows', () => {
 
   it('cb-04 ignores callbacks after the call has timed out', async () => {
     const { callId } = await claimLead();
-    await getTestPool().query('select sweep_stuck_calls($1)', [new Date(callTime.getTime() + 11 * 60_000)]);
+    await getTestPool().query('select sweep_stuck_calls($1, $2)', [
+      new Date(callTime.getTime() + 11 * 60_000),
+      workspaceId,
+    ]);
     const result = await handleDiallerCallback(
       { callId, outcome: 'answered', seconds: 30 },
       new Date(callTime.getTime() + 11 * 60_000),
@@ -467,6 +513,7 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('cb-05 refunds and requeues a call when the dialler fails', async () => {
+    await getTestPool().query('update workspaces set balance_minutes = 100 where id = $1', [workspaceId]);
     const { callId, leadId } = await claimLead();
     await getTestPool().query('select release_failed_dial($1)', [callId]);
     const result = await getTestPool().query<{ status: string; attempts: number; balance_minutes: number }>(
@@ -521,7 +568,8 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('life-03 completes a campaign started without leads', async () => {
-    const result = await startCampaign(workspaceId, campaignId);
+    const draftCampaign = await createCampaign(getTestPool(), workspaceId, 'draft');
+    const result = await startCampaign(workspaceId, draftCampaign);
     expect(result.status).toBe('completed');
   });
 
@@ -556,10 +604,11 @@ describeDatabase('database-backed campaign flows', () => {
   });
 
   it('ops-02 times out a stuck call, refunds it, and frees its slot', async () => {
+    await getTestPool().query('update workspaces set balance_minutes = 100 where id = $1', [workspaceId]);
     const { callId } = await claimLead();
     const swept = await getTestPool().query<{ sweep_stuck_calls: number }>(
-      'select sweep_stuck_calls($1) as sweep_stuck_calls',
-      [new Date(callTime.getTime() + 11 * 60_000)],
+      'select sweep_stuck_calls($1, $2) as sweep_stuck_calls',
+      [new Date(callTime.getTime() + 11 * 60_000), workspaceId],
     );
     const workspace = await getTestPool().query<{ balance_minutes: number; active_calls: number }>(
       'select balance_minutes, active_calls from workspaces where id = $1',

@@ -13,7 +13,9 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | HOURS-05 | Lead uploaded 20:59, dial would start 21:00 | Waits until 09:00 next day | `claim_next_lead` | `tests/api/hours-flow.test.ts` |
 | HOURS-06 | Retry backoff from 20:50 (15 min) | Moved to 09:00 next day, not 21:05 | `src/lib/retries.ts` | `tests/unit/retries.test.ts` |
 | HOURS-07 | Campaign started at midnight IST | Nothing dials until 09:00 IST | `claim_next_lead` | `tests/api/hours-flow.test.ts` |
-| HOURS-08 | Input is UTC, rule is IST | Converted correctly. Only timezone-aware Dates used | `clock.ts`, `hours.ts`, SQL `at time zone` | `tests/unit/hours.test.ts` |
+| HOURS-08 | Input is UTC, rule is IST | Converted correctly using the same fixed IST offset in TypeScript and SQL | `hours.ts`, SQL `at time zone` | `tests/unit/hours.test.ts` |
+| HOURS-09 | 100 due leads at 21:00 IST | One set-based update moves every due lead to next callable time | `reschedule_outside_hours` | `tests/api/worker.test.ts` |
+| HOURS-10 | Demo worker clock offset | Claim time shifts by `CLOCK_OFFSET_MINUTES` | `worker/index.ts` | `tests/unit/hours.test.ts` |
 
 ## Do-not-call (DNC)
 
@@ -25,6 +27,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | DNC-04 | DNC number appearing twice in the CSV | Counted once in dncBlocked | `src/lib/leads.ts` | `tests/unit/leads.test.ts` |
 | DNC-05 | Adding a DNC number that already exists | Succeeds, changes nothing | `POST /api/v1/dnc` | `tests/api/dnc.test.ts` |
 | DNC-06 | Removing a number not on the list | 404 | `DELETE /api/v1/dnc/[phone]` | `tests/api/dnc.test.ts` |
+| DNC-07 | 50 DNC leads before 3 valid leads | One worker tick blocks all DNC leads and claims all valid leads | `worker/index.ts` | `tests/api/worker.test.ts` |
 
 ## Phone numbers and upload (PHONE, UPLOAD)
 
@@ -38,6 +41,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | PHONE-06 | Empty phone cell | Rejected: missing_phone | `src/lib/phone.ts` | `tests/unit/phone.test.ts` |
 | PHONE-07 | Valid foreign number +14155550100 | Accepted, isForeign true, dialled only in IST hours | `src/lib/phone.ts`, `claim_next_lead` | `tests/unit/phone.test.ts` |
 | PHONE-08 | Same number in two formats in one file | Normalised, then deduplicated, counted once | `src/lib/leads.ts` | `tests/unit/leads.test.ts` |
+| PHONE-09 | Bare 10-digit number starts with 1 to 5 | Rejected as `invalid_number`; explicit `+` E.164 remains accepted | `src/lib/phone.ts` | `tests/unit/phone.test.ts` |
 | UPLOAD-01 | Empty file | 400: empty_file | `src/lib/csv.ts` | `tests/api/upload.test.ts` |
 | UPLOAD-02 | Header only | 200, accepted 0 | `src/lib/csv.ts` | `tests/api/upload.test.ts` |
 | UPLOAD-03 | Missing phone column | 400: missing_column | `src/lib/csv.ts` | `tests/api/upload.test.ts` |
@@ -48,6 +52,10 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | UPLOAD-08 | More than 10,000 rows | 413: too_many_rows | `src/lib/csv.ts` | `tests/api/upload.test.ts` |
 | UPLOAD-09 | Upload to a running campaign | 409: campaign_running | route handler | `tests/api/upload.test.ts` |
 | UPLOAD-10 | No Idempotency-Key header | 400: missing_idempotency_key | `src/lib/idempotency.ts` | `tests/api/idempotency.test.ts` |
+| UPLOAD-11 | Upload includes a number already in the campaign | `alreadyInCampaign` accounts for it in the row summary | `src/lib/leads.ts` | `tests/api/database-flows.test.ts` |
+| UPLOAD-12 | Upload to a completed campaign | 409: `campaign_completed` | `src/lib/leads.ts` | `tests/api/database-flows.test.ts` |
+| UPLOAD-13 | Multipart upload with a `file` field | File contents are parsed as CSV | Upload route | `tests/api/http-routes.test.ts` |
+| UPLOAD-14 | Newline inside a quoted CSV field | Preserved within one record | `src/lib/csv.ts` | `tests/unit/csv.test.ts` |
 
 ## Prepaid balance (BAL)
 
@@ -62,6 +70,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | BAL-07 | Negative balance written directly | Rejected by CHECK constraint | `0001_schema.sql` | `tests/api/schema.test.ts` |
 | BAL-08 | 61 seconds | Billed 2 minutes | `settle_call` | `tests/unit/billing.test.ts` |
 | BAL-09 | Credit while a call is in progress | Credit available for later calls; in-progress call settles normally | `settle_call`, topup | `tests/api/balance.test.ts` |
+| BAL-10 | 50 claims compete for a 5-minute balance | Exactly one claim, one active call, and campaign pauses for insufficient balance | `claim_next_lead` | `tests/race/no-overspend.test.ts` |
 
 ## Concurrency cap (CAP)
 
@@ -72,6 +81,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | CAP-03 | Cap lowered from 5 to 2 with 4 active | No new calls until active is below 2; existing calls finish | `take_call_slot` | `tests/api/cap-change.test.ts` |
 | CAP-04 | Call settles | Slot freed in same transaction as settlement | `settle_call` | `tests/api/balance.test.ts` |
 | CAP-05 | Dialler throws after commit | Slot and minutes released | `release_failed_dial` | `tests/api/dialler-errors.test.ts` |
+| CAP-06 | Sample active calls during parallel claim/settle loops | Maximum observed active calls is exactly 5 | `take_call_slot` | `tests/race/concurrency-cap.test.ts` |
 
 ## Double dialling (DIAL)
 
@@ -91,6 +101,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | RETRY-04 | Retry lands outside hours | Moved to 09:00 IST | `src/lib/retries.ts`, `hours.ts` | `tests/unit/retries.test.ts` |
 | RETRY-05 | Paused while waiting to retry | Retry does not fire until resumed | `claim_next_lead` | `tests/api/pause.test.ts` |
 | RETRY-06 | Dialler reports failed | Terminal; no retry | `src/lib/retries.ts` | `tests/unit/retries.test.ts` |
+| RETRY-07 | Demo uses a reduced backoff scale | Retry delay is multiplied by `BACKOFF_SCALE` | `src/lib/retries.ts` | `tests/unit/retries.test.ts` |
 
 ## Callbacks (CB)
 
@@ -102,6 +113,7 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | CB-04 | Callback after sweeper timed the call out | Ignored; no double refund | `settle_call` | `tests/api/sweeper.test.ts` |
 | CB-05 | Dialler throws when placing call | Reservation and slot released; lead back to queued | `release_failed_dial` | `tests/api/dialler-errors.test.ts` |
 | CB-06 | Call row must exist before the dialler is contacted | Callback always finds the row | `claim_next_lead` commits first | `tests/api/callbacks.test.ts` |
+| CB-07 | Callback delivery keeps failing after retries | Call stays open with reservation held for the sweeper | `worker/index.ts` | `tests/api/worker.test.ts` |
 
 ## Idempotency (IDEM)
 
@@ -112,6 +124,10 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | IDEM-03 | Key older than 24 hours | Treated as new | `begin_idempotent` | `tests/api/idempotency.test.ts` |
 | IDEM-04 | 10 parallel requests, same key | One runs; others get stored response or 409 then replay | `begin_idempotent` (conflict and row lock) | `tests/race/idempotency-parallel.test.ts` |
 | IDEM-05 | Same key in two workspaces | Independent (keyed by workspace_id) | `begin_idempotent` | `tests/api/idempotency.test.ts` |
+| IDEM-06 | In-progress key older than 60 seconds | Treated as new and handler retries | `begin_idempotent` | `tests/api/idempotency.test.ts` |
+| IDEM-07 | Fresh in-progress key | API returns 409 without running the handler | `withIdempotency` | `tests/api/idempotency.test.ts` |
+| IDEM-08 | Pause, DNC changes, and top-up omit the key | These mutations still succeed | `withOptionalIdempotency` | `tests/api/http-routes.test.ts` |
+| IDEM-09 | Campaign create, upload, or start omits the key | Each route returns 400 | `withIdempotency` | `tests/api/http-routes.test.ts` |
 
 ## Campaign lifecycle (LIFE)
 
@@ -131,3 +147,15 @@ Every ID here needs a test whose name starts with that ID in lowercase, for exam
 | OPS-02 | Call stuck in dialling over 10 minutes | Timed out; full refund; slot freed | `sweep_stuck_calls` | `tests/api/sweeper.test.ts` |
 | OPS-03 | Database unavailable | 503: database_unavailable; worker backs off | error mapping, worker | `tests/api/recovery.test.ts` |
 | OPS-04 | Expired idempotency keys | Treated as new; cleared on access | `begin_idempotent` | `tests/api/idempotency.test.ts` |
+
+## Database permissions (SEC)
+
+| ID | Case | Expected behaviour | Handled in | Proved by |
+|---|---|---|---|---|
+| SEC-01 | Anonymous role calls privileged SQL functions | Execute denied for money and lead-claim functions | `0004_lock_down_functions.sql` | `tests/api/security.test.ts` |
+
+## HTTP authentication (AUTH)
+
+| ID | Case | Expected behaviour | Handled in | Proved by |
+|---|---|---|---|---|
+| AUTH-01 | Wrong workspace API key | 401: `unauthorized` | `src/lib/auth.ts` | `tests/api/http-routes.test.ts` |

@@ -7,7 +7,7 @@ import {
 } from '../helpers/database';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, expect, it } from 'vitest';
-import { withIdempotency } from '@/lib/idempotency';
+import { requestHash, withIdempotency } from '@/lib/idempotency';
 
 describeDatabase('idempotency flows', () => {
   let workspaceId: string;
@@ -101,6 +101,37 @@ describeDatabase('idempotency flows', () => {
     );
     expect(await first.json()).toEqual({ workspace: 'first' });
     expect(await second.json()).toEqual({ workspace: 'second' });
+  });
+
+  it('idem-06 retries a stale in-progress key after 60 seconds', async () => {
+    const key = randomUUID();
+    await getTestPool().query(
+      `insert into idempotency_keys (workspace_id, key, request_hash, state, created_at)
+       values ($1, $2, $3, 'in_progress', now() - interval '61 seconds')`,
+      [workspaceId, key, requestHash('POST', '/api/v1/campaigns', '{}')],
+    );
+    const response = await withIdempotency(
+      workspaceId,
+      request(key, '{}'),
+      '{}',
+      async () => ({ status: 200, body: { retried: true } }),
+    );
+    expect(await response.json()).toEqual({ retried: true });
+  });
+
+  it('idem-07 returns 409 while a matching key is still in progress', async () => {
+    const key = randomUUID();
+    await getTestPool().query(
+      `insert into idempotency_keys (workspace_id, key, request_hash, state)
+       values ($1, $2, $3, 'in_progress')`,
+      [workspaceId, key, requestHash('POST', '/api/v1/campaigns', '{}')],
+    );
+    await expect(
+      withIdempotency(workspaceId, request(key, '{}'), '{}', async () => ({
+        status: 200,
+        body: { shouldNotRun: true },
+      })),
+    ).rejects.toMatchObject({ code: 'request_in_progress', status: 409 });
   });
 
   it('ops-04 expires abandoned in-progress keys after 24 hours', async () => {

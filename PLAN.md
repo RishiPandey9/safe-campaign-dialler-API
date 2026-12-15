@@ -2,9 +2,9 @@
 
 Read README.md and EDGE_CASES.md first. Do not start a phase until the previous checkpoint passes.
 
-Stack: Node 20, TypeScript strict, Next.js 15 (App Router), hosted Supabase Postgres (direct `DATABASE_URL`, no Docker), supabase-js, pg, Zod, libphonenumber-js, Vitest, tsx.
+Stack: Node 20, TypeScript strict, Next.js 15 (App Router), hosted Supabase PostgreSQL via direct `pg` connections, Zod, libphonenumber-js, Vitest, tsx.
 
-Fixed values (in src/lib/config.ts): MAX_CONCURRENT=5, RESERVE_MINUTES=3, MAX_ATTEMPTS=3, BACKOFF_MINUTES=[5,15], CALL_TIMEOUT_MINUTES=10, MAX_UPLOAD_ROWS=10000, IDEMPOTENCY_TTL_HOURS=24, DEFAULT_COUNTRY_CODE='+91', DIALLER_SEED=42, CALLING_WINDOW 09:00 to 21:00 Asia/Kolkata.
+Fixed values in `src/lib/config.ts`: MAX_CONCURRENT=5, MAX_ATTEMPTS=3, BACKOFF_MINUTES=[5,15], MAX_UPLOAD_ROWS=10000, DEFAULT_COUNTRY_CODE='+91', DIALLER_SEED=42, CALLING_WINDOW 09:00 to 21:00 Asia/Kolkata. Reservation size, call timeout, and idempotency TTL live in the one-row `app_settings` table.
 
 **Golden rules**
 1. TypeScript never reads a balance, slot count, or lead status and then writes it. Each money or concurrency change is one PL/pgSQL function call, or one conditional UPDATE, checked by its result.
@@ -14,12 +14,11 @@ Fixed values (in src/lib/config.ts): MAX_CONCURRENT=5, RESERVE_MINUTES=3, MAX_AT
 5. Business logic lives in `src/lib/` and the SQL functions. Route handlers in `src/app/api/` only parse, call, and respond.
 
 ## Phase 1: Scaffold (30 min)
-- `pnpm create next-app` (TypeScript, App Router, no Tailwind needed). Add dependencies: @supabase/supabase-js, pg, zod, libphonenumber-js. Dev: vitest, tsx, @types/pg, dotenv.
+- `pnpm create next-app` (TypeScript, App Router, no Tailwind needed). Add dependencies: pg, zod, libphonenumber-js. Dev: vitest, tsx, @types/pg, dotenv.
 - `tsconfig.json` with `"strict": true`. Add `vitest.config.ts`.
-- Create a Supabase project. Copy the Postgres connection string and the API keys into `.env.example` and `.env`. No Docker and no local Supabase stack.
+- Create a Supabase project. Copy the Postgres connection string and API keys into `.env.example` and `.env`.
 - Create folder layout from README section 7. Empty files are fine.
 - `src/lib/config.ts` (constants above) and `src/lib/env.ts` (Zod parse of env vars, throws on missing).
-- `src/lib/clock.ts`: `Clock` interface, `SystemClock`, `FixedClock`.
 - `src/app/api/health/route.ts`.
 - **Checkpoint:** `.env` connects to Supabase Postgres, `pnpm dev` serves `/api/health` with 200, `pnpm test` runs with 0 tests and exits 0.
 
@@ -30,7 +29,7 @@ Fixed values (in src/lib/config.ts): MAX_CONCURRENT=5, RESERVE_MINUTES=3, MAX_AT
   - Unique: dnc (workspace_id, phone_e164); leads (campaign_id, phone_e164) (UPLOAD-07); idempotency (workspace_id, key).
   - Partial index on leads (status, next_attempt_at) where status in ('queued','retry_scheduled').
   - Row level security enabled on every table, with no policies for anon. The app uses the service role on the server only.
-- Run `supabase/migrations/0001_schema.sql` in the Supabase SQL Editor.
+- Run `pnpm db:migrate` to apply the SQL migrations.
 - **Checkpoint:** migration runs without error; inserting a negative balance raises an error (BAL-07).
 
 ## Phase 3: Hours and retries as pure logic (30 min)
@@ -53,7 +52,7 @@ Fixed values (in src/lib/config.ts): MAX_CONCURRENT=5, RESERVE_MINUTES=3, MAX_AT
    Any RAISE or failed branch after a reservation rolls back the whole function, so slot and minutes never leak (CAP-02).
 4. `settle_call(call uuid, seconds int) returns boolean`: conditional on status in ('dialling','in_progress'). If matched: billed = ceil(seconds/60) capped at reserved, refund reserved minus billed, decrement active_calls, set lead status from outcome (CB-01, CAP-04, BAL-03, BAL-08).
 5. `release_failed_dial(call uuid) returns boolean`: refund full reservation, free slot, lead back to queued (CB-05, CAP-05).
-6. `sweep_stuck_calls(p_now timestamptz) returns int`: calls in dialling older than CALL_TIMEOUT_MINUTES become timed_out, full refund, slot freed (OPS-02, CB-04).
+6. `sweep_stuck_calls(p_now timestamptz, p_ws uuid default null) returns int`: calls older than the `app_settings` timeout become timed_out, full refund, slot freed (OPS-02, CB-04).
 7. `begin_idempotent(ws uuid, key text, req_hash text) returns table(state text, status int, body jsonb)`: INSERT ... ON CONFLICT DO NOTHING; report 'new', 'replay', 'mismatch', or 'in_progress' (IDEM-01 to IDEM-05).
 - **Checkpoint:** a SQL-level script exercises each branch once with fixed times, and each function's return value matches the table above.
 - Apply `0003_dnc_call_outcome.sql` after `0002_functions.sql` so the calls table accepts every supported callback outcome.
@@ -95,7 +94,7 @@ Fixed values (in src/lib/config.ts): MAX_CONCURRENT=5, RESERVE_MINUTES=3, MAX_AT
 - **Checkpoint:** OPS-01, OPS-02, OPS-03, CB-04 pass.
 
 ## Phase 11: Race tests (60 min)
-Each file uses a `pg` Pool with at least 60 max connections against the Supabase database in `TEST_DATABASE_URL`. Keep the direct connection (port 5432), not the transaction pooler, for these tests. Each test has a Vitest timeout.
+Each file uses a `pg` Pool with at most 20 connections against the database in `TEST_DATABASE_URL`. The app database can be used only with `ALLOW_TESTS_ON_APP_DB=1`, workspace-isolated fixtures, and the prominent warning. Each test has a Vitest timeout.
 - `tests/race/no-overspend.test.ts`: 50 parallel `reserve_minutes(ws, 3)` against 5 minutes: exactly 1 true, balance 2. Against 30 minutes: exactly 10 true, balance 0 (BAL-06).
 - `tests/race/concurrency-cap.test.ts`: cap 5, 20 leads, 5 workers, dialler holds calls open. A sampler reads active_calls every millisecond; max is 5 (CAP-01). Release all; active_calls returns to 0.
 - `tests/race/idempotency-parallel.test.ts`: 10 parallel identical requests with one key create exactly one campaign (IDEM-04).
@@ -105,7 +104,7 @@ Each file uses a `pg` Pool with at least 60 max connections against the Supabase
 
 ## Phase 12: Remaining edge tests and coverage check (60 min)
 - Write every remaining test in EDGE_CASES.md, named with its ID prefix.
-- `scripts/check-edge-cases.ts` reads EDGE_CASES.md, extracts each ID, and searches `tests/` for a test name starting with that ID. It lists any missing IDs and exits 1 if any are missing.
+- `scripts/check-edge-cases.ts` reads EDGE_CASES.md and the Vitest JSON report; an ID is covered only when a matching test passed.
 - **Checkpoint:** `pnpm check:edges` exits 0. `pnpm test` passes.
 
 ## Phase 13: Demo and rehearsal (30 min)

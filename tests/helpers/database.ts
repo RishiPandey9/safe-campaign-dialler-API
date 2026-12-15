@@ -3,9 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { describe } from 'vitest';
 
-function databaseEndpoint(value: string): string {
+function databaseIdentity(value: string): string {
   const url = new URL(value);
-  return `${url.hostname.toLowerCase()}${url.pathname}`;
+  const directProjectRef = url.hostname.match(/^db\.([^.]+)\.supabase\.co$/i)?.[1]?.toLowerCase();
+  const poolerProjectRef = decodeURIComponent(url.username).match(/^postgres\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  const projectRef = directProjectRef ?? poolerProjectRef;
+  const server = projectRef ? `supabase:${projectRef}` : url.hostname.toLowerCase();
+  return `${server}${url.pathname}`;
 }
 
 const appUrl = process.env.DATABASE_URL;
@@ -13,16 +17,32 @@ const testUrl = process.env.TEST_DATABASE_URL;
 const sameDatabase =
   appUrl !== undefined &&
   testUrl !== undefined &&
-  databaseEndpoint(appUrl) === databaseEndpoint(testUrl);
+  databaseIdentity(appUrl) === databaseIdentity(testUrl);
+const allowTestsOnAppDb = process.env.ALLOW_TESTS_ON_APP_DB === '1';
 
-export const canUseTestDatabase = Boolean(testUrl && appUrl && !sameDatabase);
+const requireDatabaseTests =
+  process.env.CI?.toLowerCase() === 'true' || process.env.REQUIRE_DB_TESTS === '1';
+
+if (requireDatabaseTests && (!appUrl || !testUrl || (sameDatabase && !allowTestsOnAppDb))) {
+  throw new Error(
+    'Database-backed tests are required, but TEST_DATABASE_URL is missing or points to DATABASE_URL without ALLOW_TESTS_ON_APP_DB=1.',
+  );
+}
+
+if (sameDatabase && allowTestsOnAppDb) {
+  console.warn(
+    '\n!!! WARNING: DATABASE TESTS ARE USING THE APPLICATION DATABASE. Tests create and delete fixture workspaces. Only uniquely named test workspaces will be created and removed. !!!\n',
+  );
+}
+
+export const canUseTestDatabase = Boolean(testUrl && appUrl && (!sameDatabase || allowTestsOnAppDb));
 export const describeDatabase = canUseTestDatabase ? describe : describe.skip;
 
 if (canUseTestDatabase && testUrl) {
   process.env.DATABASE_URL = testUrl;
 } else {
   console.warn(
-    'Database-backed tests are skipped: configure TEST_DATABASE_URL to a disposable database distinct from DATABASE_URL.',
+    'Database-backed tests are skipped. Configure a separate TEST_DATABASE_URL, or set TEST_DATABASE_URL equal to DATABASE_URL and explicitly opt in with ALLOW_TESTS_ON_APP_DB=1.',
   );
 }
 
@@ -30,11 +50,13 @@ let pool: Pool | undefined;
 
 export function getTestPool(): Pool {
   if (!canUseTestDatabase || !testUrl) {
-    throw new Error('Database tests require a disposable TEST_DATABASE_URL distinct from DATABASE_URL');
+    throw new Error(
+      'Database tests require TEST_DATABASE_URL and, when it matches DATABASE_URL, ALLOW_TESTS_ON_APP_DB=1.',
+    );
   }
   pool ??= new Pool({
     connectionString: testUrl,
-    max: 60,
+    max: 12,
     connectionTimeoutMillis: 10000,
   });
   return pool;

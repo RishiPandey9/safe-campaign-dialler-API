@@ -3,8 +3,6 @@ import { z } from 'zod';
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   TEST_DATABASE_URL: z.string().min(1).optional(),
-  SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL').optional(),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
   ADMIN_TOKEN: z.string().min(1, 'ADMIN_TOKEN is required'),
   DIALLER_CALLBACK_SECRET: z.string().min(1, 'DIALLER_CALLBACK_SECRET is required'),
 });

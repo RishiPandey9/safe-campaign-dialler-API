@@ -39,4 +39,10 @@ describe('CSV parsing', () => {
       expect.objectContaining({ code: 'too_many_rows' }),
     );
   });
+
+  it('upload-14 keeps newlines inside quoted fields as part of one CSV row', () => {
+    expect(parseCsv('phone,name\n9876543210,"Ada\nLovelace"').rows).toEqual([
+      { line: 2, phone: '9876543210', name: 'Ada\nLovelace' },
+    ]);
+  });
 });

@@ -8,7 +8,7 @@ export function getPool(): Pool {
     const env = getEnv();
     appPool = new Pool({
       connectionString: env.DATABASE_URL,
-      max: 10,
+      max: process.env.ALLOW_TESTS_ON_APP_DB === '1' ? 3 : 10,
       connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 30000,
     });

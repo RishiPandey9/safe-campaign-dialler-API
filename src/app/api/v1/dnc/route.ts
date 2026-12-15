@@ -4,7 +4,7 @@ import { authenticate } from '@/lib/auth';
 import { addDncNumbers, listDncNumbers } from '@/lib/dnc';
 import { toErrorResponse } from '@/lib/errors';
 import { parseJsonText } from '@/lib/http';
-import { withIdempotency } from '@/lib/idempotency';
+import { withOptionalIdempotency } from '@/lib/idempotency';
 
 const schema = z
   .object({
@@ -29,7 +29,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   try {
     const workspace = await authenticate(request);
     const rawBody = await request.text();
-    return await withIdempotency(workspace.id, request, rawBody, async () => {
+    return await withOptionalIdempotency(workspace.id, request, rawBody, async () => {
       const body = parseJsonText(rawBody, schema);
       const phones = body.phones ?? (body.phone !== undefined ? [body.phone] : []);
       const result = await addDncNumbers(workspace.id, phones);

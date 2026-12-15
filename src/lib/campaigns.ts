@@ -24,6 +24,7 @@ export interface CampaignView {
   leads?: Record<string, number>;
   totalLeads?: number;
   activeCalls?: number;
+  balanceMinutes?: number;
 }
 
 export function toCampaignView(row: CampaignRow): CampaignView {
@@ -49,8 +50,8 @@ export async function createCampaign(workspaceId: string, name: string): Promise
 }
 
 export async function getCampaign(workspaceId: string, campaignId: string): Promise<CampaignView> {
-  const { rows } = await query<CampaignRow & { active_calls: number }>(
-    `select c.*, w.active_calls
+  const { rows } = await query<CampaignRow & { active_calls: number; balance_minutes: number }>(
+    `select c.*, w.active_calls, w.balance_minutes
        from campaigns c
        join workspaces w on w.id = c.workspace_id
       where c.id = $1 and c.workspace_id = $2`,
@@ -83,6 +84,7 @@ export async function getCampaign(workspaceId: string, campaignId: string): Prom
     leads,
     totalLeads,
     activeCalls: row.active_calls,
+    balanceMinutes: row.balance_minutes,
   };
 }
 
@@ -158,9 +160,14 @@ export async function pauseCampaign(workspaceId: string, campaignId: string): Pr
   return toCampaignView(row);
 }
 
-export async function listRunningCampaigns(): Promise<{ id: string; workspace_id: string }[]> {
+export async function listRunningCampaigns(
+  workspaceId?: string,
+): Promise<{ id: string; workspace_id: string }[]> {
   const { rows } = await query<{ id: string; workspace_id: string }>(
-    "select id, workspace_id from campaigns where status = 'running' order by created_at",
+    `select id, workspace_id from campaigns
+      where status = 'running' and ($1::uuid is null or workspace_id = $1)
+      order by created_at`,
+    [workspaceId ?? null],
   );
   return rows;
 }

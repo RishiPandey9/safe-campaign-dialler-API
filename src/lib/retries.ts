@@ -1,4 +1,4 @@
-import { BACKOFF_MINUTES, MAX_ATTEMPTS } from './config';
+import { BACKOFF_MINUTES, getBackoffScale, MAX_ATTEMPTS } from './config';
 import { addMinutes, nextCallableAt } from './hours';
 
 export type CallOutcome = 'answered' | 'busy' | 'no_answer' | 'failed' | 'invalid_number' | 'dnc';
@@ -18,7 +18,8 @@ export function nextAttempt(attempts: number, outcome: CallOutcome, now: Date): 
   if (!isRetryable(outcome)) return null;
   if (attempts >= MAX_ATTEMPTS) return null;
   const backoffIndex = Math.max(0, Math.min(attempts - 1, BACKOFF_MINUTES.length - 1));
-  const backoff = BACKOFF_MINUTES[backoffIndex] ?? BACKOFF_MINUTES[BACKOFF_MINUTES.length - 1]!;
+  const backoff = (BACKOFF_MINUTES[backoffIndex] ?? BACKOFF_MINUTES[BACKOFF_MINUTES.length - 1]!) *
+    getBackoffScale();
   return nextCallableAt(addMinutes(now, backoff));
 }
 

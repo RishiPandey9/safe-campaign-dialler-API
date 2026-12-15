@@ -84,7 +84,13 @@ declare
   v_lead leads%rowtype;
   v_call_id uuid;
   v_billed integer;
+  v_reserve_minutes integer;
 begin
+  select reserve_minutes into v_reserve_minutes from app_settings where id = true;
+  if not found then
+    raise exception 'app_settings row is missing';
+  end if;
+
   select l.*
     into v_lead
     from leads l
@@ -130,7 +136,7 @@ begin
   end if;
 
   -- BAL-02: reserve minutes. On failure, free the slot and pause the campaign.
-  if not reserve_minutes(p_ws, 3) then
+  if not reserve_minutes(p_ws, v_reserve_minutes) then
     update workspaces
        set active_calls = active_calls - 1
      where id = p_ws;
@@ -144,7 +150,7 @@ begin
 
   -- Commit the call row before the dialler is contacted (CB-06).
   insert into calls (workspace_id, campaign_id, lead_id, status, reserved_minutes, started_at)
-  values (p_ws, v_lead.campaign_id, v_lead.id, 'dialling', 3, p_now)
+  values (p_ws, v_lead.campaign_id, v_lead.id, 'dialling', v_reserve_minutes, p_now)
   returning id into v_call_id;
 
   update leads
@@ -273,7 +279,12 @@ end;
 $$;
 
 -- OPS-02, CB-04: timed-out calls are refunded in full and the slot is freed.
-create or replace function sweep_stuck_calls(p_now timestamptz default now())
+drop function if exists sweep_stuck_calls(timestamptz);
+
+create or replace function sweep_stuck_calls(
+  p_now timestamptz default now(),
+  p_ws uuid default null
+)
 returns integer
 language plpgsql
 security definer
@@ -282,12 +293,19 @@ as $$
 declare
   v_call calls%rowtype;
   v_count integer := 0;
+  v_timeout_minutes integer;
 begin
+  select call_timeout_minutes into v_timeout_minutes from app_settings where id = true;
+  if not found then
+    raise exception 'app_settings row is missing';
+  end if;
+
   for v_call in
     select *
       from calls
      where status in ('dialling', 'in_progress')
-       and started_at < p_now - interval '10 minutes'
+       and started_at < p_now - make_interval(mins => v_timeout_minutes)
+       and (p_ws is null or workspace_id = p_ws)
      for update skip locked
   loop
     update workspaces
@@ -312,7 +330,7 @@ begin
 end;
 $$;
 
--- IDEM-01..05, OPS-04: new / replay / mismatch / in_progress.
+-- IDEM-01..07, OPS-04: new / replay / mismatch / in_progress.
 create or replace function begin_idempotent(p_ws uuid, p_key text, p_request_hash text)
 returns table (state text, status integer, body jsonb)
 language plpgsql
@@ -323,11 +341,14 @@ declare
   v_row idempotency_keys%rowtype;
   v_inserted integer;
 begin
+  -- The retention period and reserve limits are shared through app_settings.
   -- Expire stale keys so abandoned in-progress requests can be retried.
   delete from idempotency_keys
    where workspace_id = p_ws
      and key = p_key
-     and created_at < now() - interval '24 hours';
+     and created_at < now() - make_interval(
+       hours => (select idempotency_ttl_hours from app_settings where id = true)
+     );
 
   insert into idempotency_keys (workspace_id, key, request_hash, state)
   values (p_ws, p_key, p_request_hash, 'in_progress')
@@ -339,7 +360,7 @@ begin
     return;
   end if;
 
-  -- Concurrent duplicate waits here on the row lock.
+  -- A concurrent duplicate sees this row as in_progress and the API returns 409.
   select *
     into v_row
     from idempotency_keys
@@ -356,25 +377,14 @@ begin
     return;
   end if;
 
-  return query select 'in_progress'::text, null::integer, null::jsonb;
-end;
-$$;
+  if v_row.state = 'in_progress' and v_row.created_at < clock_timestamp() - interval '60 seconds' then
+    update idempotency_keys
+       set created_at = clock_timestamp()
+     where workspace_id = p_ws and key = p_key;
+    return query select 'new'::text, null::integer, null::jsonb;
+    return;
+  end if;
 
--- Grant execute to the roles used by the Supabase client / service role.
-do $$
-declare
-  r record;
-begin
-  for r in select rolname from pg_roles where rolname in ('anon', 'authenticated', 'service_role') loop
-    execute format('grant execute on function hours_is_callable(timestamptz) to %I', r.rolname);
-    execute format('grant execute on function next_callable_at(timestamptz) to %I', r.rolname);
-    execute format('grant execute on function reserve_minutes(uuid, integer) to %I', r.rolname);
-    execute format('grant execute on function take_call_slot(uuid) to %I', r.rolname);
-    execute format('grant execute on function claim_next_lead(uuid, timestamptz) to %I', r.rolname);
-    execute format('grant execute on function settle_call(uuid, text, integer, text, timestamptz) to %I', r.rolname);
-    execute format('grant execute on function release_failed_dial(uuid) to %I', r.rolname);
-    execute format('grant execute on function sweep_stuck_calls(timestamptz) to %I', r.rolname);
-    execute format('grant execute on function begin_idempotent(uuid, text, text) to %I', r.rolname);
-  end loop;
+  return query select 'in_progress'::text, null::integer, null::jsonb;
 end;
 $$;

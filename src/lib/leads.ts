@@ -13,6 +13,7 @@ export interface UploadSummary {
   campaignId: string;
   accepted: number;
   duplicatesRemoved: number;
+  alreadyInCampaign: number;
   dncBlocked: number;
   foreignNumbers: number;
   rejected: RejectedRow[];
@@ -44,6 +45,9 @@ export async function uploadLeads(
   }
   if (campaign.status === 'running') {
     throw new ApiError('campaign_running', 409, 'Cannot upload leads to a running campaign');
+  }
+  if (campaign.status === 'completed') {
+    throw new ApiError('campaign_completed', 409, 'Cannot upload leads to a completed campaign');
   }
 
   const { rows } = parseCsv(csvText);
@@ -79,24 +83,33 @@ export async function uploadLeads(
       campaignId,
       accepted: 0,
       duplicatesRemoved,
+      alreadyInCampaign: 0,
       dncBlocked: 0,
       foreignNumbers: 0,
       rejected,
     };
   }
 
-  const phones = unique.map((u) => u.e164);
+  const existingRes = await query<{ phone_e164: string }>(
+    'select phone_e164 from leads where campaign_id = $1 and phone_e164 = any($2::text[])',
+    [campaignId, unique.map((u) => u.e164)],
+  );
+  const existingSet = new Set(existingRes.rows.map((row) => row.phone_e164));
+  const notAlreadyInCampaign = unique.filter((lead) => !existingSet.has(lead.e164));
+  let alreadyInCampaign = existingSet.size;
+  const phones = notAlreadyInCampaign.map((u) => u.e164);
   const dncRes = await query<{ phone_e164: string }>(
     'select phone_e164 from dnc_numbers where workspace_id = $1 and phone_e164 = any($2::text[])',
     [workspaceId, phones],
   );
   const dncSet = new Set(dncRes.rows.map((r) => r.phone_e164));
 
-  const dialable = unique.filter((u) => !dncSet.has(u.e164));
-  const blocked = unique.filter((u) => dncSet.has(u.e164));
+  const dialable = notAlreadyInCampaign.filter((u) => !dncSet.has(u.e164));
+  const blocked = notAlreadyInCampaign.filter((u) => dncSet.has(u.e164));
 
   const inserted = await withTransaction(async (client) => {
     const insertedPhones: string[] = [];
+    const insertedBlockedPhones: string[] = [];
     const batchSize = 500;
     for (let i = 0; i < dialable.length; i += batchSize) {
       const batch = dialable.slice(i, i + batchSize);
@@ -127,24 +140,29 @@ export async function uploadLeads(
           return `($1, $2, $${base + 1}, $${base + 2}, $${base + 3}, 'dnc_blocked')`;
         })
         .join(', ');
-      await client.query(
+      const res = await client.query<{ phone_e164: string }>(
         `insert into leads (campaign_id, workspace_id, phone_e164, name, is_foreign, status)
          values ${values}
-         on conflict (campaign_id, phone_e164) do nothing`,
+         on conflict (campaign_id, phone_e164) do nothing
+         returning phone_e164`,
         params,
       );
+      for (const row of res.rows) insertedBlockedPhones.push(row.phone_e164);
     }
-    return insertedPhones;
+    return { insertedPhones, insertedBlockedPhones };
   });
 
+  alreadyInCampaign += dialable.length - inserted.insertedPhones.length;
+  alreadyInCampaign += blocked.length - inserted.insertedBlockedPhones.length;
   const foreignSet = new Set(dialable.filter((u) => u.isForeign).map((u) => u.e164));
-  const foreignNumbers = inserted.filter((p) => foreignSet.has(p)).length;
+  const foreignNumbers = inserted.insertedPhones.filter((p) => foreignSet.has(p)).length;
 
   return {
     campaignId,
-    accepted: inserted.length,
+    accepted: inserted.insertedPhones.length,
     duplicatesRemoved,
-    dncBlocked: blocked.length,
+    alreadyInCampaign,
+    dncBlocked: inserted.insertedBlockedPhones.length,
     foreignNumbers,
     rejected,
   };

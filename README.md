@@ -12,14 +12,14 @@ Built for the RANA AI interview task "Safe campaign dialler API" (Backend / Full
 |---|---|---|
 | Language | TypeScript, strict mode | Types for the API contract and database rows |
 | Web and API | Next.js 15 (App Router route handlers) | API lives in `src/app/api/**/route.ts` |
-| Database | PostgreSQL via a hosted Supabase project | We connect directly to the Supabase Postgres with `DATABASE_URL`. No Docker and no local database stack |
-| Money and concurrency | PL/pgSQL functions in migrations, called via `supabase.rpc()` | Row locks and conditional updates must run inside the database |
+| Database | PostgreSQL via a hosted Supabase project | The API, worker, and CLI use direct PostgreSQL connections through `pg` and `DATABASE_URL` |
+| Money and concurrency | PL/pgSQL functions in migrations, called over `pg` | Row locks and conditional updates run atomically inside PostgreSQL |
 | Validation | Zod | Request bodies and CSV rows |
 | Phone numbers | libphonenumber-js | E.164 normalisation |
-| Tests | Vitest; race tests use `pg` directly | Race tests need many parallel real connections |
+| Tests | Vitest; race tests use `pg` directly | Race tests use separate real connections, capped at 20 |
 | Dialling worker | Separate Node process (`worker/index.ts`, run with `tsx`) | Serverless functions cannot run a continuous loop |
 
-**Why the functions live in SQL:** the Supabase JavaScript client talks to PostgREST, which cannot run `SELECT ... FOR UPDATE SKIP LOCKED` or a multi-step transaction. Each PL/pgSQL function runs as one transaction, so each guarantee holds even when many callers hit it at once.
+**Why the functions live in SQL:** each PL/pgSQL function runs as one transaction, so row locks, conditional updates, and multi-step invariants remain atomic under concurrent requests.
 
 **Rule:** TypeScript never reads a balance, slot count, or lead status and then writes it. It calls one database function, which does the check and the change together.
 
@@ -46,21 +46,21 @@ Out of scope: a web UI (not requested), real telephony, real payments, multi-reg
 
 ## 3. Quick start
 
-Requirements: Node.js 20+, pnpm (or npm), and a Supabase project. We do not use Docker. We connect directly to the Postgres database of the Supabase project.
+Requirements: Node.js 20+, pnpm (or npm), and a Supabase project.
 
 1. Open your Supabase project dashboard.
-2. Copy the direct Postgres connection string from **Project Settings → Database** and set it as `DATABASE_URL`.
-3. Create a separate disposable Supabase project for tests and set its direct Postgres connection string as `TEST_DATABASE_URL`.
-4. Copy `.env.example` to `.env` and fill in these values.
-5. In the **SQL Editor** of each Supabase project, run migrations `0001_schema.sql`, `0002_functions.sql`, then `0003_dnc_call_outcome.sql`.
+2. Copy the PostgreSQL connection string from **Project Settings → Database** and set it as `DATABASE_URL`. The app, worker, and demo all use this database.
+3. Copy `.env.example` to `.env`, set the database URL, and replace both shared-secret values with random secrets.
+4. Run `pnpm db:migrate` to apply the SQL migrations.
+5. To run database tests on this same project, set `TEST_DATABASE_URL` equal to `DATABASE_URL` and explicitly set `ALLOW_TESTS_ON_APP_DB=1`. Tests create uniquely named fixture workspaces and delete only those workspaces. Do not opt in if the database contains data you cannot risk modifying.
 
 ```bash
 pnpm install
 cp .env.example .env                 # fill with values from your Supabase project
-pnpm cli create-workspace --name "Demo Co" --minutes 60   # prints API key once
+pnpm cli create-workspace --name "Demo Co" --minutes 60   # prints API key and exact demo command once
 pnpm dev                             # terminal 1: Next.js on http://localhost:3000
 pnpm worker                          # terminal 2: dialling worker
-pnpm cli demo --file samples/leads.csv                    # terminal 3: live demo
+pnpm cli demo --file samples/leads.csv --api-key <API_KEY> # terminal 3: live demo
 ```
 
 Tests:
@@ -68,10 +68,18 @@ Tests:
 ```bash
 pnpm test                            # unit and API tests (Vitest)
 pnpm test:race                       # race-condition tests against real Postgres
-pnpm check:edges                     # confirms every edge-case ID has a test
+REQUIRE_DB_TESTS=1 pnpm test:all     # full suite; requires database tests enabled
+pnpm check:edges                     # checks passing test names in the latest JSON report
 ```
 
-The application connects directly to the hosted Supabase project. Tests and race tests run against the separate database in `TEST_DATABASE_URL`; never point it at the application database because tests create and delete fixture data.
+In PowerShell, enable required DB tests for a command with `$env:REQUIRE_DB_TESTS='1'; pnpm.cmd test:all`.
+
+`TEST_DATABASE_URL` may point to a separate disposable database. To opt into using the app database, `TEST_DATABASE_URL` must equal `DATABASE_URL` and `ALLOW_TESTS_ON_APP_DB=1` must be set; the test helper prints a prominent warning and limits the race-test pool to 20 connections. Tests use uniquely named workspaces and clean up only their own fixtures.
+
+### Hosted Supabase tips
+
+- If the direct database host is unreachable over IPv4, use the Supabase pooler connection string.
+- Keep the race-test pool at or below your project's connection limit. This repository caps it at 20 connections.
 
 ---
 
@@ -79,7 +87,7 @@ The application connects directly to the hosted Supabase project. Tests and race
 
 Workspace API routes need `Authorization: Bearer <workspace_api_key>`. Keys are stored as SHA-256 hashes. The internal callback uses `x-dialler-secret`, and admin top-ups use `x-admin-token`.
 
-Every mutating request needs an `Idempotency-Key` header. The same key with the same body returns the stored response. The same key with a different body returns 422. Keys expire after 24 hours.
+Campaign create, lead upload, and campaign start require an `Idempotency-Key`. Pause, DNC add/delete, and admin top-up accept the header optionally. The same key and body replays the stored response; reusing a key with a different body returns 422. Completed keys expire after 24 hours, while an `in_progress` key older than 60 seconds can be retried.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -101,6 +109,7 @@ Upload response example:
   "campaignId": "7c1e...",
   "accepted": 48,
   "duplicatesRemoved": 3,
+  "alreadyInCampaign": 1,
   "dncBlocked": 2,
   "foreignNumbers": 1,
   "rejected": [{ "line": 14, "phone": "12345", "reason": "invalid_number" }]
@@ -113,7 +122,7 @@ Error responses use one shape: `{ "error": { "code": "campaign_running", "messag
 
 ## 5. Design decisions
 
-**Calling hours.** Timezone is always `Asia/Kolkata`. The SQL function converts the supplied timestamp with `at time zone 'Asia/Kolkata'`. TypeScript uses the same rule for scheduling. The check runs when a retry is scheduled and again inside `claim_next_lead()`, because a worker can pick up a job late. Time is passed in from a `Clock` object, so tests control it.
+**Calling hours.** Timezone is always `Asia/Kolkata`. SQL converts the supplied timestamp with `at time zone 'Asia/Kolkata'`; TypeScript uses the same fixed UTC+05:30 rule for retry scheduling. The worker passes its current time to `claim_next_lead()` and checks calling hours before claiming. `CLOCK_OFFSET_MINUTES` shifts the worker's claim time for demonstrations.
 
 **Do-not-call.** Checked at upload (lead set to `dnc_blocked`) and inside `claim_next_lead()`, so a number added mid-campaign is still caught. The DNC check and the claim share one transaction.
 
@@ -121,7 +130,7 @@ Error responses use one shape: `{ "error": { "code": "campaign_running", "messag
 
 **Concurrency cap.** `take_call_slot()` runs `UPDATE workspaces SET active_calls = active_calls + 1 WHERE id = $1 AND active_calls < max_concurrent` and returns whether a row changed. Zero rows means the cap is full. The slot is released by `settle_call()` or by the sweeper.
 
-**Prepaid minutes (the core race).** `reserve_minutes(ws, 3)` runs `UPDATE workspaces SET balance_minutes = balance_minutes - 3 WHERE id = $1 AND balance_minutes >= 3`. Postgres row locks serialise parallel attempts, so 50 parallel attempts against 5 minutes produce exactly one reservation. The fake dialler caps each call at the reserved duration, so billing never exceeds the reservation. Settlement rounds up to the whole minute and refunds the difference in the same transaction.
+**Prepaid minutes (the core race).** `reserve_minutes()` runs a conditional `UPDATE` using the reserve amount in `app_settings`. PostgreSQL row locks serialise parallel attempts, so 50 parallel attempts against 5 minutes produce exactly one reservation. The fake dialler caps each call at the reserved duration, so billing never exceeds the reservation. Settlement rounds up to the whole minute and refunds the difference in the same transaction.
 
 **Claiming a lead.** `claim_next_lead()` selects one eligible lead with `FOR UPDATE SKIP LOCKED`. In the same transaction it checks hours and DNC, takes a slot, reserves minutes, and inserts the call row with status `dialling`. Any failed check rolls the whole thing back. Two workers never claim the same lead.
 
@@ -129,19 +138,19 @@ Error responses use one shape: `{ "error": { "code": "campaign_running", "messag
 
 **Pausing.** In-flight calls finish, no new dials start, and the campaign resumes from the same lead when restarted. Stopping a live call mid-sentence would harm the end user.
 
-**Callbacks.** The dialler may send duplicates. `settle_call()` only acts while the call is `dialling` or `in_progress`, so a second callback changes nothing. A call with no callback for 10 minutes is timed out by `sweep_stuck_calls()` and refunded in full, because we cannot prove it happened.
+**Callbacks.** The dialler may send duplicates. `settle_call()` only acts while the call is `dialling` or `in_progress`, so a second callback changes nothing. Callback delivery retries up to five times after the initial attempt; if delivery still fails, the call stays open for `sweep_stuck_calls()`, which uses the timeout in `app_settings` and refunds it in full.
 
 **Dialling order.** The call row is committed before the dialler is contacted, so a callback always finds it. If the dialler throws, `release_failed_dial()` refunds the reservation, frees the slot, and returns the lead to `queued`.
 
-**Retries.** Three attempts total, with backoff of 5 minutes then 15 minutes. Busy and no-answer retry. Answered, invalid number, DNC, and failed are terminal. A retry that lands outside hours moves to 09:00 IST.
+**Retries.** Three attempts total, with backoff of 5 minutes then 15 minutes multiplied by `BACKOFF_SCALE` (default `1`). For a fast demo, set `BACKOFF_SCALE=0.05`. Busy and no-answer retry. Answered, invalid number, DNC, and failed are terminal. A retry that lands outside hours moves to 09:00 IST.
 
-**Idempotency.** `begin_idempotent(ws, key, hash)` inserts a row with `in_progress` using `INSERT ... ON CONFLICT DO NOTHING`. A concurrent duplicate sees the conflict and waits on the row lock. The stored request hash catches a key reused with a different body.
+**Idempotency.** `begin_idempotent(ws, key, hash)` inserts a row with `in_progress` using `INSERT ... ON CONFLICT DO NOTHING`. A concurrent duplicate sees `in_progress`, which the API maps to 409. A stale in-progress key older than 60 seconds can be claimed again. The stored request hash catches a key reused with a different body.
 
 ---
 
 ## 6. Edge cases
 
-The full catalogue is in **EDGE_CASES.md**: about 90 cases in 12 groups (HOURS, DNC, PHONE, UPLOAD, BAL, CAP, DIAL, RETRY, CB, IDEM, LIFE, OPS). Each row gives the expected behaviour, the file that handles it, and the test that proves it. Every ID has a test whose name begins with that ID in lowercase, for example `bal-06 ...` inside `tests/race/no-overspend.test.ts`.
+The full catalogue is in **EDGE_CASES.md**: 91 cases across 14 groups. Each row gives the expected behaviour, the file that handles it, and the test that proves it. `pnpm check:edges` reads the Vitest JSON report and counts an ID only when a matching test passed.
 
 Demonstrate these live:
 
@@ -161,16 +170,19 @@ Demonstrate these live:
 | `README.md` | This document | Reviewer's first read |
 | `EDGE_CASES.md` | Catalogue of every edge case with its test | Covers the brief's edge-case criterion |
 | `PLAN.md` | Build order with checkpoints | Work order for the implementer |
-| `package.json` | Scripts and dependencies | `pnpm test`, `pnpm test:race`, `pnpm worker`, `pnpm check:edges` |
+| `package.json` | Scripts and dependencies | `pnpm db:migrate`, `pnpm test:all`, `pnpm test:race`, `pnpm worker`, `pnpm check:edges` |
 | `tsconfig.json` | Strict TypeScript settings | Catches type errors in the API contract |
 | `vitest.config.ts` | Test runner config; race tests run serially per file | Predictable parallel tests |
 | `supabase/migrations/0001_schema.sql` | Tables, CHECK constraints, unique keys, indexes | Schema with database-level guards. Run in Supabase SQL Editor |
 | `supabase/migrations/0002_functions.sql` | `reserve_minutes`, `take_call_slot`, `claim_next_lead`, `settle_call`, `release_failed_dial`, `sweep_stuck_calls`, `begin_idempotent`, `hours_is_callable` | All money and concurrency logic, atomic in Postgres. Run in Supabase SQL Editor |
-| `supabase/migrations/0003_dnc_call_outcome.sql` | Allows the `dnc` callback outcome on settled calls | Follow migration 0002 in both application and test projects |
+| `supabase/migrations/0003_dnc_call_outcome.sql` | Allows the `dnc` callback outcome on settled calls | Applied by `pnpm db:migrate` |
+| `supabase/migrations/0004_lock_down_functions.sql` | Restricts privileged SQL function execution | Prevents anonymous/authenticated callers from changing balances |
+| `supabase/migrations/0005_reschedule_outside_hours.sql` | Set-based reschedule for due leads outside calling hours | Keeps worker claims moving efficiently |
+| `supabase/migrations/0006_app_settings.sql` | Shared database settings for reservation, timeout, and idempotency expiry | Single source for SQL and TypeScript |
 | `src/app/api/**/route.ts` | Route handlers per endpoint | Thin HTTP layer: parse, call a service, return |
 | `src/lib/env.ts` | Typed environment variables (Zod) | Fails fast on missing config |
-| `src/lib/clock.ts` | `Clock` interface, system clock, fixed clock for tests | Makes time-based rules testable |
-| `src/lib/db.ts` | Supabase admin client and `pg` pool | One place for database connections |
+| `src/lib/config.ts` | Shared runtime config and `app_settings` reader | Avoids duplicated reservation and timeout values |
+| `src/lib/db.ts` | `pg` pool and query helpers | One place for direct PostgreSQL connections |
 | `src/lib/auth.ts` | API key hashing and workspace lookup | Tenancy enforced on every request |
 | `src/lib/idempotency.ts` | Wraps `begin_idempotent` and stores responses | Safe retries for clients |
 | `src/lib/hours.ts` | IST calling-hours rules for scheduling | TypeScript side of the hours rule |
@@ -182,7 +194,8 @@ Demonstrate these live:
 | `src/lib/errors.ts` | Error codes and HTTP mapping | One error shape everywhere |
 | `worker/index.ts` | Dialling loop; calls `claim_next_lead`, then the dialler | Runs continuously outside Next.js |
 | `scripts/cli.ts` | Create workspace, top up, demo | Presenter's tool |
-| `scripts/check-edge-cases.ts` | Confirms every EDGE_CASES ID has a test | Coverage proof |
+| `scripts/migrate.ts` | Applies SQL migrations to configured databases | Run with `pnpm db:migrate` |
+| `scripts/check-edge-cases.ts` | Checks passing Vitest JSON report coverage for every EDGE_CASES ID | Coverage proof |
 | `samples/leads.csv` | Sample with a DNC hit, bad number, duplicate, foreign number | Used in demo and tests |
 | `tests/unit/` | Pure logic (hours, phone, csv, retries, billing rounding) | Fast feedback, no database |
 | `tests/api/` | Route handler and database flow tests | Endpoints behave as documented |

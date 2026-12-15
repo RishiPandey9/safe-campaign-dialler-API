@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { query } from '../src/lib/db';
 import { generateApiKey, hashApiKey } from '../src/lib/auth';
 import { closePool } from '../src/lib/db';
+import { applyClockOffset } from '../src/lib/config';
 
 function parseArgs(argv: string[]): { command: string; flags: Record<string, string> } {
   const [command = '', ...rest] = argv;
@@ -55,6 +56,9 @@ async function createWorkspace(flags: Record<string, string>): Promise<void> {
   console.log('');
   console.log('API key (shown once, save it now):');
   console.log(`  ${apiKey}`);
+  console.log('');
+  console.log('Demo command:');
+  console.log(`  pnpm cli demo --file samples/leads.csv --api-key ${apiKey}`);
 }
 
 async function topup(flags: Record<string, string>): Promise<void> {
@@ -152,7 +156,7 @@ async function demo(flags: Record<string, string>): Promise<void> {
     const leads = (res.json.leads ?? {}) as Record<string, number>;
     const time = new Date().toISOString().slice(11, 19);
     console.log(
-      `${time} UTC | status=${String(res.json.status).padEnd(9)} | active=${String(res.json.activeCalls ?? 0)} | queued=${leads.queued ?? 0} dialling=${leads.dialling ?? 0} retry=${leads.retry_scheduled ?? 0} answered=${leads.answered ?? 0} failed=${leads.failed ?? 0} dnc=${leads.dnc_blocked ?? 0}`,
+      `${time} UTC | worker-time=${applyClockOffset().toISOString()} | status=${String(res.json.status).padEnd(9)} | balance=${String(res.json.balanceMinutes ?? 0)} | active=${String(res.json.activeCalls ?? 0)} | queued=${leads.queued ?? 0} dialling=${leads.dialling ?? 0} retry=${leads.retry_scheduled ?? 0} answered=${leads.answered ?? 0} failed=${leads.failed ?? 0} dnc=${leads.dnc_blocked ?? 0}`,
     );
     if (res.json.status === 'completed') {
       console.log('Campaign completed.');

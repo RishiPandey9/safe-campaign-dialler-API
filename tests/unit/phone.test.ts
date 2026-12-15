@@ -42,4 +42,9 @@ describe('phone normalization', () => {
       isForeign: true,
     });
   });
+
+  it('phone-09 rejects a bare 10-digit number beginning with 1 through 5', () => {
+    expect(normalizePhone('4155550100')).toEqual({ ok: false, reason: 'invalid_number' });
+    expect(normalizePhone('+14155550100')).toMatchObject({ ok: true, isForeign: true });
+  });
 });

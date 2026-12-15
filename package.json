@@ -9,12 +9,13 @@
     "typecheck": "tsc --noEmit",
     "worker": "tsx worker/index.ts",
     "cli": "tsx scripts/cli.ts",
+    "db:migrate": "tsx scripts/migrate.ts",
     "test": "vitest run tests/unit tests/api",
     "test:race": "vitest run tests/race",
+    "test:all": "vitest run --reporter=json --outputFile=.vitest-report.json && pnpm check:edges",
     "check:edges": "tsx scripts/check-edge-cases.ts"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.1",
     "libphonenumber-js": "^1.12.6",
     "next": "^15.2.4",
     "pg": "^8.14.1",

@@ -11,35 +11,69 @@ export interface ParsedCsv {
   rows: CsvLeadRow[];
 }
 
-/** Splits one CSV line into fields, supporting quoted values and escaped quotes. */
-export function splitCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = '';
+interface CsvRecord {
+  fields: string[];
+  line: number;
+}
+
+function parseRecords(text: string): CsvRecord[] {
+  const records: CsvRecord[] = [];
+  let fields: string[] = [];
+  let field = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+  let line = 1;
+  let recordLine = 1;
+
+  const finishField = () => {
+    fields.push(field);
+    field = '';
+  };
+  const finishRecord = () => {
+    finishField();
+    if (fields.some((value) => value.trim() !== '')) {
+      records.push({ fields, line: recordLine });
+    }
+    fields = [];
+    recordLine = line + 1;
+  };
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
     if (inQuotes) {
-      if (ch === '"') {
-        if (line[i + 1] === '"') {
-          current += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
+      if (character === '"' && text[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        inQuotes = false;
       } else {
-        current += ch;
+        field += character;
+        if (character === '\n') line += 1;
+        else if (character === '\r' && text[index + 1] !== '\n') line += 1;
       }
-    } else if (ch === '"') {
+      continue;
+    }
+
+    if (character === '"' && field === '') {
       inQuotes = true;
-    } else if (ch === ',') {
-      fields.push(current);
-      current = '';
+    } else if (character === ',') {
+      finishField();
+    } else if (character === '\n' || character === '\r') {
+      finishRecord();
+      if (character === '\r' && text[index + 1] === '\n') index += 1;
+      line += 1;
+      recordLine = line;
     } else {
-      current += ch;
+      field += character;
     }
   }
-  fields.push(current);
-  return fields;
+
+  if (inQuotes) {
+    throw new ApiError('invalid_csv', 400, 'The CSV contains an unterminated quoted field');
+  }
+  if (field !== '' || fields.length > 0) {
+    finishRecord();
+  }
+  return records;
 }
 
 export function parseCsv(text: string): ParsedCsv {
@@ -47,29 +81,23 @@ export function parseCsv(text: string): ParsedCsv {
   if (withoutBom.trim() === '') {
     throw new ApiError('empty_file', 400, 'The CSV file is empty');
   }
-  const rawLines = withoutBom.split(/\r\n|\n|\r/);
-  // Drop trailing empty lines.
-  while (rawLines.length > 0 && rawLines[rawLines.length - 1]!.trim() === '') {
-    rawLines.pop();
-  }
-  const headerLine = rawLines[0] ?? '';
-  const header = splitCsvLine(headerLine).map((h) => h.trim().toLowerCase());
+  const records = parseRecords(withoutBom);
+  const headerRecord = records[0];
+  const header = (headerRecord?.fields ?? []).map((value) => value.trim().toLowerCase());
   const phoneIndex = header.indexOf('phone');
   if (phoneIndex === -1) {
     throw new ApiError('missing_column', 400, 'The CSV must have a "phone" column');
   }
   const nameIndex = header.indexOf('name');
-  const dataLines = rawLines.slice(1);
-  if (dataLines.length > MAX_UPLOAD_ROWS) {
+  const dataRecords = records.slice(1);
+  if (dataRecords.length > MAX_UPLOAD_ROWS) {
     throw new ApiError('too_many_rows', 413, `The CSV has more than ${MAX_UPLOAD_ROWS} rows`);
   }
   const rows: CsvLeadRow[] = [];
-  dataLines.forEach((raw, index) => {
-    if (raw.trim() === '') return;
-    const fields = splitCsvLine(raw);
-    const phone = (fields[phoneIndex] ?? '').trim();
-    const name = nameIndex >= 0 ? (fields[nameIndex] ?? '').trim() : '';
-    rows.push({ line: index + 2, phone, name });
+  dataRecords.forEach((record) => {
+    const phone = (record.fields[phoneIndex] ?? '').trim();
+    const name = nameIndex >= 0 ? (record.fields[nameIndex] ?? '').trim() : '';
+    rows.push({ line: record.line, phone, name });
   });
   return { rows };
 }

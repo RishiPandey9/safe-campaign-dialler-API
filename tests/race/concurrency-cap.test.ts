@@ -61,4 +61,62 @@ describeDatabase('call concurrency races', () => {
     );
     expect(final.rows[0]!.active_calls).toBe(0);
   });
+
+  it('cap-06 samples a maximum of five active calls while workers claim and settle leads', async () => {
+    let sampling = true;
+    let maximumObserved = 0;
+    let observedFive!: () => void;
+    const fiveObserved = new Promise<void>((resolve) => {
+      observedFive = resolve;
+    });
+    const sampler = (async () => {
+      while (sampling) {
+        const result = await getTestPool().query<{ active_calls: number }>(
+          'select active_calls from workspaces where id = $1',
+          [workspaceId],
+        );
+        maximumObserved = Math.max(maximumObserved, result.rows[0]!.active_calls);
+        if (maximumObserved === 5) observedFive();
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+    })();
+
+    try {
+      let completed = false;
+      while (!completed) {
+        const claims = await Promise.all(
+          Array.from({ length: 20 }, () =>
+            getTestPool().query<{ result: string; call_id: string | null }>(
+              'select result, call_id from claim_next_lead($1, $2)',
+              [workspaceId, callTime],
+            ),
+          ),
+        );
+        const claimed = claims.flatMap((result) => result.rows).filter((row) => row.result === 'claimed');
+        if (claimed.length === 0) {
+          completed = true;
+          continue;
+        }
+        if (maximumObserved < 5) await fiveObserved;
+        await Promise.all(
+          claimed.map((row) =>
+            getTestPool().query(
+              "select settle_call($1, 'failed', 0, 'failed', null)",
+              [row.call_id],
+            ),
+          ),
+        );
+      }
+    } finally {
+      sampling = false;
+      await sampler;
+    }
+
+    expect(maximumObserved).toBe(5);
+    const final = await getTestPool().query<{ active_calls: number }>(
+      'select active_calls from workspaces where id = $1',
+      [workspaceId],
+    );
+    expect(final.rows[0]!.active_calls).toBe(0);
+  });
 });

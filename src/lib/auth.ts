@@ -18,6 +18,16 @@ export function hashApiKey(apiKey: string): string {
   return crypto.createHash('sha256').update(apiKey).digest('hex');
 }
 
+function secretsMatch(candidate: string, expected: string): boolean {
+  const candidateBytes = Buffer.from(candidate);
+  const expectedBytes = Buffer.from(expected);
+  return (
+    expectedBytes.length > 0 &&
+    candidateBytes.length === expectedBytes.length &&
+    crypto.timingSafeEqual(candidateBytes, expectedBytes)
+  );
+}
+
 export async function authenticate(request: Request): Promise<Workspace> {
   const header = request.headers.get('authorization') ?? '';
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
@@ -39,7 +49,7 @@ export async function authenticate(request: Request): Promise<Workspace> {
 export function requireAdmin(request: Request): void {
   const token = request.headers.get('x-admin-token') ?? '';
   const expected = process.env.ADMIN_TOKEN ?? '';
-  if (!expected || token !== expected) {
+  if (!secretsMatch(token, expected)) {
     throw new ApiError('unauthorized', 401, 'Invalid admin token');
   }
 }
@@ -47,7 +57,7 @@ export function requireAdmin(request: Request): void {
 export function requireDiallerSecret(request: Request): void {
   const secret = request.headers.get('x-dialler-secret') ?? '';
   const expected = process.env.DIALLER_CALLBACK_SECRET ?? '';
-  if (!expected || secret !== expected) {
+  if (!secretsMatch(secret, expected)) {
     throw new ApiError('unauthorized', 401, 'Invalid dialler callback secret');
   }
 }

@@ -26,6 +26,7 @@ export async function withIdempotency(
   if (!key || key.trim() === '') {
     throw new ApiError('missing_idempotency_key', 400, 'Idempotency-Key header is required');
   }
+
   const url = new URL(request.url);
   const hash = requestHash(request.method, url.pathname, rawBody);
   const { rows } = await query<{ state: string; status: number | null; body: unknown }>(
@@ -66,4 +67,18 @@ export async function withIdempotency(
     }
     throw err;
   }
+}
+
+export async function withOptionalIdempotency(
+  workspaceId: string,
+  request: Request,
+  rawBody: string,
+  handler: () => Promise<IdempotentOutcome>,
+): Promise<NextResponse> {
+  const key = request.headers.get('idempotency-key');
+  if (key && key.trim() !== '') {
+    return withIdempotency(workspaceId, request, rawBody, handler);
+  }
+  const outcome = await handler();
+  return NextResponse.json(outcome.body, { status: outcome.status });
 }
