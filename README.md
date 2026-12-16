@@ -96,6 +96,7 @@ Campaign create, lead upload, and campaign start require an `Idempotency-Key`. P
 | POST | `/api/v1/campaigns/[id]/start` | Start dialling |
 | POST | `/api/v1/campaigns/[id]/pause` | Stop new dials; in-flight calls finish |
 | GET | `/api/v1/campaigns/[id]` | Status and lead counts |
+| GET | `/api/v1/dnc` | List the workspace's DNC numbers |
 | POST | `/api/v1/dnc` | Add numbers to the workspace DNC list |
 | DELETE | `/api/v1/dnc/[phone]` | Remove a number from DNC |
 | POST | `/api/internal/dialler/callback` | Dialler reports a result (shared secret) |
@@ -150,7 +151,7 @@ Error responses use one shape: `{ "error": { "code": "campaign_running", "messag
 
 ## 6. Edge cases
 
-The full catalogue is in **EDGE_CASES.md**: 91 cases across 14 groups. Each row gives the expected behaviour, the file that handles it, and the test that proves it. `pnpm check:edges` reads the Vitest JSON report and counts an ID only when a matching test passed.
+The full catalogue is in **EDGE_CASES.md**: 93 cases across 13 groups. Each row gives the expected behaviour, the file that handles it, and the test that proves it. `pnpm check:edges` reads the Vitest JSON report and counts an ID only when a matching test passed.
 
 Demonstrate these live:
 
@@ -196,6 +197,7 @@ Demonstrate these live:
 | `scripts/cli.ts` | Create workspace, top up, demo | Presenter's tool |
 | `scripts/migrate.ts` | Applies SQL migrations to configured databases | Run with `pnpm db:migrate` |
 | `scripts/check-edge-cases.ts` | Checks passing Vitest JSON report coverage for every EDGE_CASES ID | Coverage proof |
+| `scripts/demo-naive-race.ts` | Safe live demo: shows an unsafe read-then-write reservation overspending next to the real conditional UPDATE | Live race contrast without touching production logic |
 | `samples/leads.csv` | Sample with a DNC hit, bad number, duplicate, foreign number | Used in demo and tests |
 | `tests/unit/` | Pure logic (hours, phone, csv, retries, billing rounding) | Fast feedback, no database |
 | `tests/api/` | Route handler and database flow tests | Endpoints behave as documented |

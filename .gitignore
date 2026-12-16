@@ -10,3 +10,5 @@ supabase/.branches/
 *.tsbuildinfo
 next-env.d.ts
 .vitest-report.json
+/prep/
+.freebuff/

@@ -10,6 +10,7 @@
     "worker": "tsx worker/index.ts",
     "cli": "tsx scripts/cli.ts",
     "db:migrate": "tsx scripts/migrate.ts",
+    "demo:race": "tsx scripts/demo-naive-race.ts",
     "test": "vitest run tests/unit tests/api",
     "test:race": "vitest run tests/race",
     "test:all": "vitest run --reporter=json --outputFile=.vitest-report.json && pnpm check:edges",
