@@ -115,6 +115,48 @@ In PowerShell, enable required DB tests with `$env:REQUIRE_DB_TESTS='1'; pnpm.cm
 
 ---
 
+## Try it by hand (upload your own CSV)
+
+The demo command is only a helper. Everything it does is a normal API call, so you can upload your own file.
+
+CSV format: a header row with `phone,name`. Ten-digit Indian numbers get +91 added. Valid international numbers (with +) are accepted and flagged. See `samples/leads.csv` for an example.
+
+Run the API (`pnpm dev`) and the worker (`pnpm worker`) in two terminals first.
+
+```bash
+# 1. Create a workspace and copy the API key it prints (shown once)
+pnpm cli create-workspace --name "Test Co" --minutes 60
+
+# 2. Create a campaign
+curl -X POST http://localhost:3000/api/v1/campaigns \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Idempotency-Key: create-1" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"My campaign"}'
+
+# 3. Upload your own CSV
+curl -X POST http://localhost:3000/api/v1/campaigns/<CAMPAIGN_ID>/leads \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Idempotency-Key: upload-1" \
+  -F "file=@my-leads.csv"
+
+# 4. Start the campaign
+curl -X POST http://localhost:3000/api/v1/campaigns/<CAMPAIGN_ID>/start \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Idempotency-Key: start-1"
+
+# 5. Check progress
+curl http://localhost:3000/api/v1/campaigns/<CAMPAIGN_ID> \
+  -H "Authorization: Bearer <API_KEY>"
+```
+
+Notes:
+- Upload also accepts a raw CSV body with `Content-Type: text/csv`.
+- Sending the same `Idempotency-Key` with the same body returns the stored response. The same key with a different body returns 422.
+- On Windows PowerShell, use `curl.exe` and put each command on a single line.
+
+---
+
 ## 4. API
 
 Workspace API routes need `Authorization: Bearer <workspace_api_key>`. Keys are stored as SHA-256 hashes. The internal callback uses `x-dialler-secret`, and admin top-ups use `x-admin-token`.

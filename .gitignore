@@ -12,3 +12,5 @@ next-env.d.ts
 .vitest-report.json
 /prep/
 .freebuff/
+INTERVIEW_PREP.md
+PRESENTATION_FLOW.md
