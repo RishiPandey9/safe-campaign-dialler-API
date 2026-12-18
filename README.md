@@ -46,35 +46,67 @@ Out of scope: a web UI (not requested), real telephony, real payments, multi-reg
 
 ## 3. Quick start
 
-Requirements: Node.js 20+, pnpm (or npm), and a Supabase project.
+Requirements: Node.js 20+, pnpm (or npm), and a Supabase project (PostgreSQL 15+).
 
-1. Open your Supabase project dashboard.
-2. Copy the PostgreSQL connection string from **Project Settings → Database** and set it as `DATABASE_URL`. The app, worker, and demo all use this database.
-3. Copy `.env.example` to `.env`, set the database URL, and replace both shared-secret values with random secrets.
-4. Run `pnpm db:migrate` to apply the SQL migrations.
-5. To run database tests on this same project, set `TEST_DATABASE_URL` equal to `DATABASE_URL` and explicitly set `ALLOW_TESTS_ON_APP_DB=1`. Tests create uniquely named fixture workspaces and delete only those workspaces. Do not opt in if the database contains data you cannot risk modifying.
+### 1. Clone and install
 
 ```bash
+git clone https://github.com/RishiPandey9/safe-campaign-dialler-API.git
+cd safe-campaign-dialler-API
 pnpm install
-cp .env.example .env                 # fill with values from your Supabase project
-pnpm cli create-workspace --name "Demo Co" --minutes 60   # prints API key and exact demo command once
-pnpm dev                             # terminal 1: Next.js on http://localhost:3000
-pnpm worker                          # terminal 2: dialling worker
-pnpm cli demo --file samples/leads.csv --api-key <API_KEY> # terminal 3: live demo
 ```
 
-Tests:
+### 2. Configure `.env`
+
+Copy `.env.example` to `.env` (in PowerShell: `Copy-Item .env.example .env`) and fill in:
+
+1. **`DATABASE_URL`**: Open your Supabase project dashboard → **Project Settings → Database → Connection string** (URI format) and paste it here. If the direct host is unreachable over IPv4, use the Supabase **Session pooler** URI.
+2. **`TEST_DATABASE_URL`**: Point to a separate disposable database for tests, or set it equal to `DATABASE_URL` and set `ALLOW_TESTS_ON_APP_DB=1` only when running tests (tests create uniquely named fixture workspaces and delete only their own).
+3. **`ADMIN_TOKEN`** and **`DIALLER_CALLBACK_SECRET`**: These are self-generated shared secrets (not from Supabase). Generate two different random values:
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+### 3. Apply database migrations
 
 ```bash
+pnpm db:migrate
+```
+
+### 4. Run the app, worker, and live demo
+
+Create a workspace first (prints the API key once):
+
+```bash
+pnpm cli create-workspace --name "Demo Co" --minutes 60 --max-concurrent 3
+```
+
+Open three terminals:
+
+```bash
+# Terminal 1: Next.js API (http://localhost:3000)
+pnpm dev
+
+# Terminal 2: Dialling worker (set BACKOFF_SCALE=0.05 for a faster demo)
+pnpm worker
+
+# Terminal 3: Live demo
+pnpm cli demo --file samples/leads.csv --api-key <API_KEY> --seconds 60
+```
+
+> **PowerShell note:** Use `pnpm.cmd` instead of `pnpm` if PowerShell script execution is restricted.
+
+### 5. Run demos and tests
+
+```bash
+pnpm demo:race                       # safe side-by-side race demo (unsafe read-then-write vs atomic UPDATE)
 pnpm test                            # unit and API tests (Vitest)
 pnpm test:race                       # race-condition tests against real Postgres
-REQUIRE_DB_TESTS=1 pnpm test:all     # full suite; requires database tests enabled
-pnpm check:edges                     # checks passing test names in the latest JSON report
+REQUIRE_DB_TESTS=1 pnpm test:all     # full suite + edge-case report
+pnpm check:edges                     # verifies all 93 edge cases in EDGE_CASES.md passed
 ```
 
-In PowerShell, enable required DB tests for a command with `$env:REQUIRE_DB_TESTS='1'; pnpm.cmd test:all`.
-
-`TEST_DATABASE_URL` may point to a separate disposable database. To opt into using the app database, `TEST_DATABASE_URL` must equal `DATABASE_URL` and `ALLOW_TESTS_ON_APP_DB=1` must be set; the test helper prints a prominent warning and limits the race-test pool to 20 connections. Tests use uniquely named workspaces and clean up only their own fixtures.
+In PowerShell, enable required DB tests with `$env:REQUIRE_DB_TESTS='1'; pnpm.cmd test:all` (and `$env:ALLOW_TESTS_ON_APP_DB='1'` if using the same DB).
 
 ### Hosted Supabase tips
 
@@ -212,15 +244,3 @@ Demonstrate these live:
 - Stuck calls are refunded in full. Real systems reconcile against carrier records.
 - No API rate limiting yet.
 - Single database, no read replicas.
-
----
-
-## 9. Presentation (about 10 minutes)
-
-1. **Problem (1 min).** Many calls start at once, and money and rules must still hold.
-2. **Live demo (2 min).** Create a workspace, upload `samples/leads.csv`, start the campaign, watch the balance fall while DNC and bad-number rows are skipped.
-3. **Race tests (3 min).** Run `pnpm test:race`. For each test, say what breaks if the guard is removed.
-4. **Two decisions (2 min).** Why the money logic is in PostgreSQL functions, and why timed-out calls are refunded in full.
-5. **Edge cases (1 min).** Open EDGE_CASES.md and point to two or three IDs with their tests.
-6. **Limits and next steps (1 min).** What I would build next.
-7. **Questions (remaining time).**
